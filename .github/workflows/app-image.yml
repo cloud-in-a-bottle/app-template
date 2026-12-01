@@ -1,5 +1,6 @@
 # Reusable workflow: builds an app's container image (./Dockerfile by default, with the repo root as context), pushes
-# it to registry.cloudinabottle.org/<repo name> tagged with the commit sha and the branch, and signs it with cosign
+# it to registry.cloudinabottle.org/<repo name> tagged with the commit sha and the branch (and `latest` when the commit
+# is about to be released, see below), and signs it with cosign
 # keyless (Sigstore, via the job's GitHub OIDC token). The registry only accepts pushes from main, on push,
 # workflow_dispatch or schedule events. Apps call it from their ci.yml after the tests:
 #
@@ -54,6 +55,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           submodules: recursive
+          fetch-depth: 0  # all tags, to tell whether this commit is a release
+
+      # `latest` names the newest release's image: Cloud in a Bottle compares it with the image of an app's checked-out
+      # release to tell whether a newer one is out. app-release.yml tags v<version> after this job when that version
+      # is untagged and newer than every release, so that's when this commit becomes the newest release. Moving
+      # `latest` first means a failed release job leaves instances checking the repo, rather than missing a release.
+      - name: Check whether this commit is about to be released
+        id: release
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import pathlib, re, subprocess, tomllib
+          manifests = [p for p in ("cloudinabottle.toml", "openhost.toml") if pathlib.Path(p).is_file()]
+          app = tomllib.loads(pathlib.Path(manifests[0]).read_text())["app"] if manifests else {}
+          semver = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+          version = semver.match(str(app.get("version", "")))
+          tags = subprocess.run(["git", "tag", "--list", "v*"], capture_output=True, text=True, check=True).stdout.split()
+          released = [tuple(map(int, m.groups())) for t in tags if (m := semver.match(t[1:]))]
+          newest = version is not None and tuple(map(int, version.groups())) > max(released, default=(-1, -1, -1))
+          print(f"latest={'true' if 'release_tag_format' in app and newest else 'false'}")
+          PY
 
       - id: login
         uses: cloud-in-a-bottle/actions/registry-login@d8a8869a427242308e6fd22754961d1e6e095674  # v1
@@ -71,6 +92,7 @@ jobs:
           tags: |
             ${{ steps.login.outputs.image }}:${{ github.sha }}
             ${{ steps.login.outputs.image }}:${{ github.ref_name }}
+            ${{ steps.release.outputs.latest == 'true' && format('{0}:latest', steps.login.outputs.image) || '' }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
