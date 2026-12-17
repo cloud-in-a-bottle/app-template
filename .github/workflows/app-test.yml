@@ -80,7 +80,10 @@ jobs:
           sudo ip addr add 10.200.0.1/32 dev openhost0
           sudo ip link set openhost0 up
           mkdir -p ~/.config/containers
-          printf '[containers]\nhost_containers_internal_ip = "10.200.0.1"\n' >> ~/.config/containers/containers.conf
+          # Same as Cloud in a Bottle servers (containers.yml): conda-forge podman builds that link libsystemd default to
+          # the systemd cgroup manager, which conda-forge's crun doesn't support, so pin cgroupfs.
+          printf '[containers]\nhost_containers_internal_ip = "10.200.0.1"\n\n[engine]\ncgroup_manager = "cgroupfs"\n' >> ~/.config/containers/containers.conf
+          pixi run --manifest-path "$PODMAN_ENV/pixi.toml" podman info --format '{{.Host.CgroupManager}}' | grep -qx cgroupfs
 
       # The runner image ships MySQL with an AppArmor profile attached to /usr/sbin/mysqld, which also confines an app
       # container's own mysqld and denies its data dir. Cloud in a Bottle servers don't have it.
